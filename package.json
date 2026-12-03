@@ -4,16 +4,20 @@
   "private": true,
   "scripts": {
     "dev": "next dev",
-    "build": "next build",
+    "build": "next build && node scripts/prepare-pwa.mjs",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "test:reader": "next build --webpack && node scripts/prepare-pwa.mjs && playwright test",
+    "test:pwa": "node scripts/test-pwa.mjs"
   },
   "dependencies": {
     "next": "16.5.0",
+    "page-flip": "^2.0.7",
     "react": "19.3.1",
     "react-dom": "19.3.1"
   },
   "devDependencies": {
+    "@playwright/test": "^1.65.2",
     "@tailwindcss/turbopack": "4.3.3",
     "@types/node": "^20",
     "@types/react": "^19",
