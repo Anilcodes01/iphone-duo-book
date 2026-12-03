@@ -1,7 +1,9 @@
 "use client";
 
 import { useEffect, useImperativeHandle, useRef, useState, type Ref } from "react";
+import type { ZoomTouch } from "./page-zoom";
 import type { PageFlip } from "page-flip";
+import { makeRendererEfficient } from "../lib/efficient-renderer";
 import { PaperAudio } from "../lib/paper-audio";
 import { shouldCompleteTurn, stepPaperSpring } from "../lib/book-physics";
 
@@ -19,7 +21,7 @@ type Props = {
   soundEnabled: boolean;
   onPageChange: (page: number) => void;
   onOrientationChange: (single: boolean) => void;
-  onZoom: (page: number) => void;
+  onZoom: (page: number, touches?: ZoomTouch[]) => void;
   onRiffleChange: (running: boolean) => void;
 };
 
@@ -78,6 +80,13 @@ export default function PhysicalBook({ ref, initialPage, bookmarks, soundEnabled
     let observer: ResizeObserver | undefined;
     let book: PageFlip | undefined;
     let frame = 0;
+    let dragFrame = 0;
+    let pointerRect: DOMRect | null = null;
+    let renderer: ReturnType<typeof makeRendererEfficient> | undefined;
+    const images: HTMLImageElement[] = [];
+    const mobile = window.matchMedia("(max-width: 760px), (pointer: coarse)").matches;
+    const device = navigator as Navigator & { deviceMemory?: number };
+    const lean = mobile || (device.deviceMemory !== undefined && device.deviceMemory <= 4) || (navigator.hardwareConcurrency > 0 && navigator.hardwareConcurrency <= 4);
     let turnFrame = 0;
     let coverSide: "front" | "back" | null = null;
     let coverOpening = true;
@@ -93,6 +102,7 @@ export default function PhysicalBook({ ref, initialPage, bookmarks, soundEnabled
     if (!root) return;
     let settling = false;
     let grab: Grab | null = null;
+    const touchPoints = new Map<number, ZoomTouch>();
     let lastTap: { time: number; page: number } | null = null;
 
     const setCoverPose = (progress: number) => {
@@ -122,9 +132,16 @@ export default function PhysicalBook({ ref, initialPage, bookmarks, soundEnabled
     };
     beginSound.current = startSound;
     cancelTap.current = () => { lastTap = null; };
+    root.dataset.performance = lean ? "lean" : "full";
     const warmPages = (index: number) => {
-      root.querySelectorAll<HTMLImageElement>("img[data-page]").forEach(image => {
-        if (Math.abs(Number(image.dataset.page) - index - 1) <= 4) image.loading = "eager";
+      const current = book?.getCurrentPageIndex() ?? startingPage.current - 1;
+      images.forEach((image, i) => {
+        if (Math.abs(i - index) <= 3 || Math.abs(i - current) <= 3) {
+          if (!image.hasAttribute("src")) {
+            image.src = mobile ? `/book/mobile/page-${String(i + 1).padStart(3, "0")}.webp` : source(i + 1);
+            void image.decode().catch(() => {});
+          }
+        } else if (image.hasAttribute("src")) image.removeAttribute("src");
       });
     };
 
@@ -156,10 +173,10 @@ export default function PhysicalBook({ ref, initialPage, bookmarks, soundEnabled
             return leaf;
           }
           const image = document.createElement("img");
-          image.src = source(index + 1);
+          images.push(image);
           image.alt = index === 0 ? "The Jane Protocol hardcover" : `The Jane Protocol, page ${index + 1}`;
           image.dataset.page = String(index + 1);
-          image.loading = index < 5 ? "eager" : "lazy";
+          image.decoding = "async";
           image.draggable = false;
           const ribbon = document.createElement("span");
           ribbon.className = "ribbon";
@@ -175,14 +192,15 @@ export default function PhysicalBook({ ref, initialPage, bookmarks, soundEnabled
           width: 430, height: 608,
           size: "stretch", minWidth: 210, maxWidth: 900, minHeight: 297, maxHeight: 1273,
           autoSize: false, usePortrait: true,
-          showCover: true, drawShadow: true, maxShadowOpacity: 0.42,
-          flippingTime: reducedMotion ? 1 : 1150,
+          showCover: true, drawShadow: !lean, maxShadowOpacity: 0.42,
+          flippingTime: reducedMotion ? 1 : mobile ? 650 : 1150,
           showPageCorners: false, useMouseEvents: true,
           mobileScrollSupport: false, disableFlipByClick: true, startPage: Math.max(0, Math.min(TOTAL - 1, startingPage.current - 1)),
         });
         const instance = book;
         engine.current = instance;
         instance.on("flip", event => {
+          renderer?.invalidate();
           const index = Number(event.data);
           warmPages(index);
           root.dataset.page = String(index + 1);
@@ -195,11 +213,13 @@ export default function PhysicalBook({ ref, initialPage, bookmarks, soundEnabled
           callbacks.current.onPageChange(index + 1);
         });
         instance.on("changeOrientation", event => {
+          renderer?.invalidate();
           const portrait = event.data === "portrait";
           root.dataset.single = String(portrait);
           callbacks.current.onOrientationChange(portrait);
         });
         instance.on("changeState", event => {
+          renderer?.invalidate();
           const wasAutomaticTurn = root.dataset.state === "flipping";
           root.dataset.state = String(event.data);
           if (event.data === "flipping") {
@@ -229,6 +249,7 @@ export default function PhysicalBook({ ref, initialPage, bookmarks, soundEnabled
           }
         });
         instance.loadFromHTML(pages);
+        renderer = makeRendererEfficient(instance);
         const normalTime = instance.getSettings().flippingTime;
         const normalize = (index: number) => instance.getOrientation() === "portrait" || index === 0 || index === BACK
           ? index : 1 + Math.floor((index - 1) / 2) * 2;
@@ -288,7 +309,7 @@ export default function PhysicalBook({ ref, initialPage, bookmarks, soundEnabled
         };
         const surface = host.querySelector<HTMLElement>(".stf__block")!;
         const point = (event: PointerEvent): Point => {
-          const rect = surface.getBoundingClientRect();
+          const rect = pointerRect ?? surface.getBoundingClientRect();
           return { x: event.clientX - rect.left, y: event.clientY - rect.top };
         };
         const options = { signal: gestures.signal };
@@ -302,8 +323,10 @@ export default function PhysicalBook({ ref, initialPage, bookmarks, soundEnabled
             y: g.seed.y + (g.corner === "bottom" ? -rise : rise) + lift,
           });
           if (g.hard) setCoverPose(p); else maybePlayPageSound(p);
-          root.style.setProperty("--sheet-lift", String(Math.sin(Math.PI * p)));
-          root.style.setProperty("--pull-direction", String(g.direction));
+          if (!lean) {
+            root.style.setProperty("--sheet-lift", String(Math.sin(Math.PI * p)));
+            root.style.setProperty("--pull-direction", String(g.direction));
+          }
         };
 
         const settle = (g: Grab, cancelled: boolean) => {
@@ -341,10 +364,29 @@ export default function PhysicalBook({ ref, initialPage, bookmarks, soundEnabled
         };
 
         surface.addEventListener("pointerdown", event => {
+          if (event.pointerType === "touch") {
+            touchPoints.set(event.pointerId, { id: event.pointerId, x: event.clientX, y: event.clientY });
+            if (touchPoints.size === 2 && instance.getCurrentPageIndex() < BACK && !settling && riffleTarget === null && instance.getState() !== "flipping") {
+              event.preventDefault();
+              const page = grab?.tappedPage ?? instance.getCurrentPageIndex() + 1;
+              cancelAnimationFrame(dragFrame); dragFrame = 0;
+              if (grab) {
+                const sourceIndex = grab.sourceIndex;
+                if (surface.hasPointerCapture(grab.id)) surface.releasePointerCapture(grab.id);
+                grab = null;
+                controller.stopMove(); instance.getRender().finishAnimation(); instance.turnToPage(sourceIndex);
+              }
+              pointerRect = null; cancelTap.current();
+              callbacks.current.onZoom(page, [...touchPoints.values()]);
+              touchPoints.clear();
+              return;
+            }
+          }
           if (!event.isPrimary || event.button !== 0 || settling || riffleTarget !== null || instance.getState() === "flipping" || grab) return;
           // Prevent compatibility mouse events from starting the engine's corner-only path.
           event.preventDefault();
           sounds.unlock();
+          pointerRect = surface.getBoundingClientRect();
           const start = point(event);
           const rect = instance.getBoundsRect();
           const portrait = instance.getOrientation() === "portrait";
@@ -364,6 +406,7 @@ export default function PhysicalBook({ ref, initialPage, bookmarks, soundEnabled
         }, options);
 
         const movePointer = (event: PointerEvent) => {
+          if (touchPoints.has(event.pointerId)) touchPoints.set(event.pointerId, { id: event.pointerId, x: event.clientX, y: event.clientY });
           if (grab?.id !== event.pointerId) return;
           const g = grab;
           const pos = point(event);
@@ -409,13 +452,17 @@ export default function PhysicalBook({ ref, initialPage, bookmarks, soundEnabled
           if (across >= 0) g.crossedSpine = true;
           else if (across < -12) g.crossedSpine = false;
           g.last = pos; g.time = now;
-          foldAt(g, g.progress, dy * (g.hard ? 0.1 : 0.5));
+          if (!dragFrame) dragFrame = requestAnimationFrame(() => {
+            dragFrame = 0;
+            if (grab === g) foldAt(g, g.progress, (g.last.y - g.start.y) * (g.hard ? 0.1 : 0.5));
+          });
         };
         // Capture can be handed off or lost while a mouse is still held. Track the
         // gesture at window scope so leaving the sheet cannot become a cancellation.
         window.addEventListener("pointermove", movePointer, options);
 
         const release = (event: PointerEvent | null) => {
+          if (event) touchPoints.delete(event.pointerId); else touchPoints.clear();
           if (!grab || (event && grab.id !== event.pointerId)) return;
           const g = grab;
           // Pointer-up can carry the last movement without a preceding pointer-move.
@@ -423,7 +470,10 @@ export default function PhysicalBook({ ref, initialPage, bookmarks, soundEnabled
             const finalPoint = point(event);
             if (Math.hypot(finalPoint.x - g.last.x, finalPoint.y - g.last.y) > 0.1) movePointer(event);
           }
+          cancelAnimationFrame(dragFrame); dragFrame = 0;
+          if (g.moved) foldAt(g, g.progress, 0);
           grab = null;
+          pointerRect = null;
           if (surface.hasPointerCapture(g.id)) surface.releasePointerCapture(g.id);
           if (g.moved) {
             // A held page has no stored flick velocity when the hand lets go.
@@ -461,7 +511,7 @@ export default function PhysicalBook({ ref, initialPage, bookmarks, soundEnabled
         callbacks.current.onOrientationChange(instance.getOrientation() === "portrait");
         root.dataset.ready = "true";
         observer = new ResizeObserver(() => {
-          if (!disposed && !grab && !settling) instance.update();
+          if (!disposed && !grab && !settling) { instance.update(); renderer?.invalidate(); }
         });
         observer.observe(root);
         if (pending.current !== null) { instance.turnToPage(pending.current); pending.current = null; }
@@ -473,6 +523,8 @@ export default function PhysicalBook({ ref, initialPage, bookmarks, soundEnabled
     return () => {
       disposed = true;
       cancelAnimationFrame(frame);
+      cancelAnimationFrame(dragFrame);
+      renderer?.dispose();
       cancelAnimationFrame(turnFrame);
       clearTimeout(riffleTimer);
       riffleCommand.current = () => {};

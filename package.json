@@ -8,11 +8,12 @@
     "start": "next start",
     "lint": "eslint",
     "test:reader": "next build --webpack && node scripts/prepare-pwa.mjs && playwright test",
-    "test:pwa": "node scripts/test-pwa-build.mjs && node scripts/test-pwa.mjs"
+    "test:pwa": "node scripts/test-pwa-build.mjs && node scripts/test-pwa.mjs",
+    "assets:book": "node scripts/prepare-book-images.mjs"
   },
   "dependencies": {
     "next": "16.5.0",
-    "page-flip": "^2.0.7",
+    "page-flip": "2.0.7",
     "react": "19.3.1",
     "react-dom": "19.3.1"
   },

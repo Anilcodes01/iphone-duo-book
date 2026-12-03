@@ -7,9 +7,9 @@ A Next.js reader for all 125 pages of the supplied illustrated PDF. The source l
 - Grab anywhere on a page with a mouse, finger or pen, including its middle. The sheet responds to horizontal and vertical movement.
 - A short deliberate pull is enough: release and the spring completes the turn. Once the sheet or hand crosses the spine, releasing completes the turn even with a small backward wobble. Pulling back to the starting side cancels it.
 - Hovering and single clicks leave the pages still. Drag to turn, or use the navigation arrows. Double-click opens zoom.
-- Both covers rotate around a stationary spine, with heavier rigid settling and no horizontal recentering. Interior sheets use soft folds, dynamic shadows and damped spring settling. Cloth-textured boards project beyond the paper; visible page-stack thickness shifts as you read.
+- Both covers rotate around a stationary spine, with heavier rigid settling and no horizontal recentering. Interior sheets use soft folds and damped spring settling. Desktop adds dynamic shadows; phones and lower-memory devices use lighter shading. Cloth-textured boards project beyond the paper; visible page-stack thickness shifts as you read.
 - Use the toolbar to browse pages, bookmark, close the book, change the atmosphere or enter focus mode.
-- Double-click the middle of a page to enlarge it. Press Escape to leave zoom or focus mode.
+- Double-click/double-tap a page, pinch directly on the book, or use the zoom icon. In the viewer, pinch or use +/− to zoom from 100% to 500%, drag to pan, double-tap to toggle magnification, and reset to fit. Press Escape or × to close.
 - Page sound plays once as the sheet approaches the spine (38% of its turn), using a tight 600ms trim of the supplied recording (`public/audio/page-turn-tight.wav`). The original MP3 is retained. A separate hinge creak gives the hardcover a different sound; closing either cover has no landing thud. The header sound button mutes everything.
 - Turning past PDF page 125 closes the back cover. Drag it right or use Reopen book to return to the last spread. The decorative back cover is separate from the 125 original pages.
 - Moving the slider riffles through several fast packets of pages with overlapping paper sounds. New slider targets replace queued destinations immediately.
@@ -45,4 +45,10 @@ Production builds include a web app manifest, home-screen icons and an offline s
 
 The newest added bookmark is the launch position. With no bookmarks, the reader resumes the last page read. Bookmarks stay on that device/browser; an installed app with separate browser storage starts its own reading history. Removing the resume bookmark falls back to another saved bookmark, then to the last reading position.
 
-After the initial complete download (about 33 MB plus reader assets), all 125 pages and sounds are available offline. Keep the first visit open and online until the service worker finishes installing. Failed downloads can retry on a subsequent visit. Updates activate after the older app windows close. `npm run build` generates `public/sw.js` from the exact production asset list; include that generated public directory when deploying. No server is started by the build or reader tests.
+After the initial complete download (about 42 MB plus reader assets), all 125 pages and sounds are available offline. Keep the first visit open and online until the service worker finishes installing. Failed downloads can retry on a subsequent visit. Updates activate after the older app windows close. `npm run build` generates `public/sw.js` from the exact production asset list; include that generated public directory when deploying. No server is started by the build or reader tests.
+
+### Mobile performance
+
+Phone turns use 707×1000 WebP pages; the zoom viewer uses the original 1273×1800 images. Only the current neighborhood (and a pending slider destination) has active image sources. Thumbnails use separate 180px previews. Regenerate optimized copies with `npm run assets:book` after replacing the originals; deploy the `public/book/mobile` and `public/book/thumbnails` directories too.
+
+The renderer adapter is tied to the pinned StPageFlip 2.0.7: it skips idle drawing and avoids rewriting already-hidden leaves. Pointer updates paint once per animation frame. Phones and devices reporting at most 4 GB RAM or four CPU cores omit the expensive moving shadow layers and book-wide blur filters. Geometry, springs, cover behavior and synchronized sounds are retained. Mobile tests include real multi-touch input, bounded image sources, idle DOM mutation checks and page turns under 6× CPU throttling. These checks do not guarantee a frame rate on every physical phone.

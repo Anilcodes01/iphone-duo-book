@@ -46,7 +46,7 @@ test.beforeEach(async ({ page }) => {
       : path.join(process.cwd(), "public", pathname);
     const types: Record<string, string> = {
       ".html": "text/html", ".js": "application/javascript", ".css": "text/css",
-      ".jpg": "image/jpeg", ".mp3": "audio/mpeg", ".wav": "audio/wav", ".ico": "image/x-icon",
+      ".webp": "image/webp", ".jpg": "image/jpeg", ".mp3": "audio/mpeg", ".wav": "audio/wav", ".ico": "image/x-icon",
     };
     try {
       await route.fulfill({ body: await readFile(file), contentType: types[path.extname(file)] || "application/octet-stream" });
@@ -407,4 +407,90 @@ test('install control invokes the browser installation prompt', async ({ page })
   await page.getByRole('button', { name: 'Install book', exact: true }).click();
   await expect(page.locator('html')).toHaveAttribute('data-install-prompted', 'true');
   await expect(page.getByRole('button', { name: 'Install book', exact: true })).toHaveCount(0);
+});
+
+test.describe('phone zoom and rendering budget', () => {
+  test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+
+  test('zoom buttons, pinch, pan and reset work without turning the page', async ({ page, context }) => {
+    await page.getByRole('button', { name: 'Zoom current page' }).tap();
+    const area = page.locator('.zoom-viewport');
+    await expect(area).toHaveAttribute('data-scale', '1.00');
+    await page.getByRole('button', { name: 'Zoom in', exact: true }).tap();
+    await expect(area).toHaveAttribute('data-scale', '1.50');
+    await page.getByRole('button', { name: 'Zoom out', exact: true }).tap();
+    await expect(area).toHaveAttribute('data-scale', '1.00');
+    const client = await context.newCDPSession(page);
+    const box = (await area.boundingBox())!;
+    const y = box.y + box.height / 2;
+    await client.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: 155, y, id: 1 }, { x: 235, y, id: 2 }] });
+    await client.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: 95, y, id: 1 }, { x: 295, y, id: 2 }] });
+    await expect.poll(async () => Number(await area.getAttribute('data-scale'))).toBeGreaterThan(2);
+    await client.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    const before = await area.locator('img').evaluate(image => image.style.transform);
+    await client.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: 195, y, id: 3 }] });
+    await client.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: 245, y: y + 70, id: 3 }] });
+    await client.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await expect.poll(() => area.locator('img').evaluate(image => image.style.transform)).not.toBe(before);
+    await page.getByRole('button', { name: 'Reset zoom' }).tap();
+    await expect(area).toHaveAttribute('data-scale', '1.00');
+    await client.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: 195, y, id: 4 }] });
+    await client.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await client.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: 195, y, id: 4 }] });
+    await client.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await expect(area).toHaveAttribute('data-scale', '2.50');
+    await page.screenshot({ path: 'test-results/mobile-pinch-zoom.png' });
+    await page.getByRole('button', { name: 'Reset zoom' }).tap();
+    await expect(area).toHaveAttribute('data-scale', '1.00');
+    await page.getByRole('button', { name: 'Close zoom' }).tap();
+    await atPage(page, 6);
+  });
+
+  test('pinching the book enters zoom and carries both fingers into the viewer', async ({ page, context }) => {
+    const client = await context.newCDPSession(page);
+    const box = await bounds(page);
+    const x = box.x + box.width / 2, y = box.y + box.height / 2;
+    await client.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: x - 35, y, id: 1 }] });
+    await client.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: x - 35, y, id: 1 }, { x: x + 35, y, id: 2 }] });
+    await expect(page.getByRole('dialog', { name: 'Enlarged page 6' })).toBeVisible();
+    await client.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: x - 85, y, id: 1 }, { x: x + 85, y, id: 2 }] });
+    await expect.poll(async () => Number(await page.locator('.zoom-viewport').getAttribute('data-scale'))).toBeGreaterThan(2);
+    await client.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await page.getByRole('button', { name: 'Close zoom' }).tap();
+    await atPage(page, 6);
+  });
+
+  test('keeps a bounded image window and does not repaint the idle book', async ({ page }) => {
+    await expect(page.locator(root)).toHaveAttribute('data-performance', 'lean');
+    await expect(page.locator('.physical-leaf img[src]')).toHaveCount(7);
+    await expect(page.locator('.physical-leaf[data-page="6"] img')).toHaveAttribute('src', '/book/mobile/page-006.webp');
+    await page.getByRole('slider').fill('120');
+    await atPage(page, 120);
+    await expect(page.locator(root)).toHaveAttribute('data-riffling', 'false');
+    await expect(page.locator('.physical-leaf img[src]')).toHaveCount(7);
+    const writes = await page.locator(root).evaluate(async element => {
+      let writes = 0;
+      const observer = new MutationObserver(records => { writes += records.length; });
+      observer.observe(element, { attributes: true, subtree: true, attributeFilter: ['style'] });
+      await new Promise(resolve => setTimeout(resolve, 350));
+      observer.disconnect();
+      return writes;
+    });
+    expect(writes).toBeLessThan(12);
+  });
+
+  test('page turns complete with a throttled CPU', async ({ page, context }) => {
+    const client = await context.newCDPSession(page);
+    await client.send('Emulation.setCPUThrottlingRate', { rate: 6 });
+    try {
+      for (const target of [7, 8, 9]) {
+        const box = await bounds(page);
+        const x = box.x + box.width * 0.8, y = box.y + box.height * 0.45;
+        await client.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y, id: 1 }] });
+        await client.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: box.x + box.width * 0.16, y: y + 15, id: 1 }] });
+        await client.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+        await atPage(page, target);
+      }
+    } finally { await client.send('Emulation.setCPUThrottlingRate', { rate: 1 }); }
+  });
 });

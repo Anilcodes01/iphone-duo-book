@@ -1,11 +1,11 @@
 "use client";
 
+import PageZoom, { type ZoomTouch } from "./components/page-zoom";
 import InstallBook from "./components/install-book";
 import PhysicalBook, { type PhysicalBookHandle } from "./components/physical-book";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 const TOTAL = 125;
-const source = (page: number) => `/book/page-${String(page).padStart(3, "0")}.jpg`;
 
 function Icon({ name }: { name: string }) {
   const paths: Record<string, React.ReactNode> = {
@@ -37,6 +37,7 @@ export default function Home() {
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [focus, setFocus] = useState(false);
   const [zoom, setZoom] = useState(false);
+  const [zoomTouches, setZoomTouches] = useState<ZoomTouch[]>([]);
   const [zoomPage, setZoomPage] = useState(1);
   const [initialPage, setInitialPage] = useState(1);
   const [resumeBookmark, setResumeBookmark] = useState<number | null>(null);
@@ -85,15 +86,19 @@ export default function Home() {
     if (current > 1) setPage(Math.min(TOTAL, current));
   }, []);
 
+  const closeZoom = useCallback(() => setZoom(false), []);
+
   const onRiffleChange = useCallback((running: boolean) => { if (!running) setSliderPage(null); }, []);
 
-  const onZoom = useCallback((current: number) => {
+  const onZoom = useCallback((current: number, touches: ZoomTouch[] = []) => {
+    setZoomTouches(touches);
     setZoomPage(current);
     setZoom(true);
   }, []);
 
   useEffect(() => {
     const key = (event: KeyboardEvent) => {
+      if (zoom) { if (event.key === "Escape") setZoom(false); return; }
       if ((event.target as HTMLElement).matches("input, textarea, select")) return;
       if (event.key === "ArrowRight" && !backCover) { event.preventDefault(); navigate(open ? (page + step > TOTAL ? TOTAL + 1 : page + step) : page === 1 ? 2 : page); }
       if (event.key === "ArrowLeft" && (open || backCover)) { event.preventDefault(); navigate(backCover ? TOTAL : page - step); }
@@ -101,15 +106,7 @@ export default function Home() {
     };
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
-  }, [navigate, open, backCover, page, step]);
-
-  useEffect(() => {
-    if (!open) return;
-    // Warm the next spread without downloading the entire book.
-    for (const next of [page + step, page + step + 1]) {
-      if (next <= TOTAL) { const image = new window.Image(); image.src = source(next); }
-    }
-  }, [page, step, open]);
+  }, [navigate, open, backCover, page, step, zoom]);
 
   const toggleBookmark = () => {
     const removing = bookmarks.includes(page);
@@ -148,20 +145,14 @@ export default function Home() {
         </div>
         <div className="progress-row"><input aria-label="Jump to page" type="range" min="1" max={TOTAL} value={sliderPage ?? page} onChange={e => { const target = Number(e.target.value); setSliderPage(target); setZoom(false); book.current?.riffleTo(target); }} style={{ "--progress": `${(page - 1)/(TOTAL - 1)*100}%` } as React.CSSProperties}/></div>
       </footer>
-      {zoom && <div className="zoom-backdrop" role="dialog" aria-modal="true" aria-label={`Enlarged page ${zoomPage}`} onClick={() => setZoom(false)}>
-        <button autoFocus className="zoom-close" aria-label="Close zoom" title="Close zoom" onClick={() => setZoom(false)}><Icon name="close"/></button>
-        <div className="zoom-scroll">
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img src={source(zoomPage)} alt={`The Jane Protocol, page ${zoomPage}, enlarged`} onClick={e => e.stopPropagation()}/>
-        </div>
-      </div>}
+      {zoom && <PageZoom page={zoomPage} touches={zoomTouches} onClose={closeZoom}/>}
       {focus && <button className="exit-focus" aria-label="Exit focus" title="Exit focus" onClick={() => setFocus(false)}><Icon name="close"/></button>}
       {panel && <div className="panel-backdrop" onClick={() => setPanel(false)}><section className="page-panel" role="dialog" aria-modal="true" aria-label="Browse book pages" onClick={e => e.stopPropagation()} onKeyDown={e => { if(e.key === "Tab") { const nodes = e.currentTarget.querySelectorAll<HTMLElement>('button, input'); const first = nodes[0]; const last = nodes[nodes.length - 1]; if(e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); } else if(!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); } } }}>
         <div className="panel-heading"><h2>Pages</h2><button className="icon-button" aria-label="Close page browser" onClick={() => setPanel(false)} autoFocus><Icon name="close"/></button></div>
         <div className="panel-tabs"><button className={!onlySaved ? "selected" : ""} onClick={() => setOnlySaved(false)} aria-label="All pages">All</button><button className={onlySaved ? "selected" : ""} onClick={() => setOnlySaved(true)} aria-label="Bookmarked pages">Saved · {bookmarks.length}</button></div>
         <div className="thumbnails">{Array.from({ length: TOTAL }, (_, i) => i + 1).filter(p => !onlySaved || bookmarks.includes(p)).map(p => <button key={p} aria-label={`Go to page ${p}`} className={p === page ? "selected-page" : ""} onClick={() => { navigate(p); setPanel(false); }}>
           {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img src={source(p)} alt={`Preview of page ${p}`} loading="lazy"/><span>{p}{bookmarks.includes(p) && <Icon name="bookmark"/>}</span>
+          <img src={`/book/thumbnails/page-${String(p).padStart(3, "0")}.webp`} alt={`Preview of page ${p}`} loading="lazy"/><span>{p}{bookmarks.includes(p) && <Icon name="bookmark"/>}</span>
         </button>)}{onlySaved && !bookmarks.length && <p className="empty-state">No bookmarks</p>}</div>
       </section></div>}
     </main>
