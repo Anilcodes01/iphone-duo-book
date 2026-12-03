@@ -8,7 +8,7 @@
     "start": "next start",
     "lint": "eslint",
     "test:reader": "next build --webpack && node scripts/prepare-pwa.mjs && playwright test",
-    "test:pwa": "node scripts/test-pwa.mjs"
+    "test:pwa": "node scripts/test-pwa-build.mjs && node scripts/test-pwa.mjs"
   },
   "dependencies": {
     "next": "16.5.0",
